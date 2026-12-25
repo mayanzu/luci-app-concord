@@ -1,0 +1,60 @@
+{
+	"admin/services/concord": {
+		"title": "Concord",
+		"order": 35,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-concord" ]
+		}
+	},
+	"admin/services/concord/overview": {
+		"title": "运行状态",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "concord/overview"
+		}
+	},
+	"admin/services/concord/settings": {
+		"title": "基础设置",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "concord/settings"
+		}
+	},
+	"admin/services/concord/proxy": {
+		"title": "透明代理",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "concord/proxy"
+		}
+	},
+	"admin/services/concord/mixin": {
+		"title": "配置覆写",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "concord/mixin"
+		}
+	},
+	"admin/services/concord/profiles": {
+		"title": "配置与订阅",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "concord/profiles"
+		}
+	},
+	"admin/services/concord/log": {
+		"title": "日志与诊断",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "concord/log"
+		}
+	}
+}

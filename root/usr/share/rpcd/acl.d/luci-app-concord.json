@@ -1,0 +1,36 @@
+{
+	"luci-app-concord": {
+		"description": "Grant access to Concord LuCI configuration and RPC methods",
+		"read": {
+			"uci": [ "concord" ],
+			"ubus": {
+				"luci.concord": [
+					"status",
+					"list_profiles",
+					"read_profile",
+					"validate_profile",
+					"read_log",
+					"check_env",
+					"check_update",
+					"read_final_config",
+					"read_nftables"
+				],
+				"service": [ "list" ]
+			}
+		},
+		"write": {
+			"uci": [ "concord" ],
+			"ubus": {
+				"luci.concord": [
+					"service_action",
+					"write_profile",
+					"delete_profile",
+					"update_subscription",
+					"update_core",
+					"update_ui",
+					"clear_log"
+				]
+			}
+		}
+	}
+}

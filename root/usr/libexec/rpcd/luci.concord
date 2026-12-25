@@ -1,0 +1,511 @@
+#!/usr/bin/ucode
+'use strict';
+
+import * as fs from 'fs';
+import * as uci from 'uci';
+
+const PROFILES_DIR = '/etc/concord/profiles';
+const STATE_DIR = '/var/run/concord';
+const LOG_FILE = '/var/log/concord.log';
+const UPDATE_LOG = '/var/run/concord/update.log';
+const UPDATE_PID = '/var/run/concord/update.pid';
+
+function trim(s) {
+	if (s == null) return '';
+	return replace(replace('' + s, /^\s+/, ''), /\s+$/, '');
+}
+
+function sh_quote(s) {
+	return "'" + replace('' + (s == null ? '' : s), /'/g, "'\\''") + "'";
+}
+
+function run_cmd(cmd) {
+	let p = fs.popen(cmd + ' 2>&1', 'r');
+	if (!p) return { code: -1, out: '' };
+	let out = p.read('all') || '';
+	let code = p.close();
+	return { code: code, out: out };
+}
+
+function get_cfg() {
+	let cur = uci.cursor();
+	return {
+		config: cur.get_all('concord', 'config') || {},
+		proxy: cur.get_all('concord', 'proxy') || {},
+		mixin: cur.get_all('concord', 'mixin') || {},
+		core: cur.get_all('concord', 'core') || {}
+	};
+}
+
+function safe_profile_name(name) {
+	if (type(name) != 'string') return null;
+	let n = trim(name);
+	if (n == '' || index(n, '/') >= 0 || index(n, '..') >= 0 || !match(n, /^[A-Za-z0-9._-]+$/)) {
+		return null;
+	}
+	return n;
+}
+
+function find_concord_pid(bin_path) {
+	let r = run_cmd('pgrep -f ' + sh_quote(bin_path + ' run'));
+	if (r.code != 0) return 0;
+	let lines = split(trim(r.out), '\n');
+	for (let l in lines) {
+		let p = int(trim(l));
+		if (p && p > 0) return p;
+	}
+	return 0;
+}
+
+function read_proc_stats(pid) {
+	if (!pid || pid <= 0) return { rss_kb: 0, threads: 0, uptime_sec: 0 };
+	let rss_kb = 0;
+	let threads = 0;
+	let status_txt = fs.readfile('/proc/' + pid + '/status');
+	if (status_txt) {
+		let m_rss = match(status_txt, /VmRSS:\s+(\d+)\s+kB/);
+		if (m_rss) rss_kb = int(m_rss[1]) || 0;
+		let m_thr = match(status_txt, /Threads:\s+(\d+)/);
+		if (m_thr) threads = int(m_thr[1]) || 0;
+	}
+
+	let uptime_sec = 0;
+	let st_proc = fs.stat('/proc/' + pid);
+	if (st_proc && st_proc.mtime) {
+		let now = time();
+		if (now >= st_proc.mtime) uptime_sec = now - st_proc.mtime;
+	}
+
+	return {
+		rss_kb: rss_kb,
+		threads: threads,
+		uptime_sec: uptime_sec
+	};
+}
+
+function is_update_running() {
+	let pid_txt = fs.readfile(UPDATE_PID);
+	if (!pid_txt) return false;
+	let pid = int(trim(pid_txt));
+	if (!pid || pid <= 0) return false;
+	return fs.stat('/proc/' + pid) != null;
+}
+
+function detect_conflicts() {
+	let conflicts = [];
+	let checks = [
+		{ name: 'nikki (mihomo)', cmd: 'pgrep -f "nikki|mihomo"' },
+		{ name: 'openclash', cmd: 'pgrep -f "openclash"' },
+		{ name: 'passwall', cmd: 'pgrep -f "passwall"' },
+		{ name: 'homeproxy (sing-box)', cmd: 'pgrep -f "sing-box"' }
+	];
+	for (let c in checks) {
+		let r = run_cmd(c.cmd);
+		if (r.code == 0 && trim(r.out) != '') {
+			push(conflicts, c.name);
+		}
+	}
+	return conflicts;
+}
+
+function handle_status() {
+	let all = get_cfg();
+	let bin_path = trim(all.core.binary_path || '/usr/local/bin/concord');
+	let home_dir = trim(all.core.home_dir || '/etc/concord/run');
+	let tun_dev = trim(all.mixin.tun_device || 'concord0');
+
+	let bin_exists = fs.access(bin_path, 'x');
+	let core_version = '';
+	if (bin_exists) {
+		let vr = run_cmd(sh_quote(bin_path) + ' --version');
+		if (vr.code == 0) core_version = trim(split(vr.out, '\n')[0] || '');
+	}
+
+	let pid = bin_exists ? find_concord_pid(bin_path) : 0;
+	let running = pid > 0;
+	let stats = read_proc_stats(pid);
+
+	let ui_installed = fs.stat(home_dir + '/ui/index.html') != null;
+	let tun_up = fs.stat('/sys/class/net/' + tun_dev) != null;
+	let nft_tun_active = run_cmd('nft list table inet concord').code == 0;
+	let nft_tproxy_active = run_cmd('nft list table inet concord_tproxy').code == 0;
+
+	let arch = trim(run_cmd('uname -m').out);
+	let kernel = trim(run_cmd('uname -r').out);
+
+	return {
+		running: running,
+		enabled: (all.config.enabled == '1'),
+		pid: pid,
+		rss_kb: stats.rss_kb,
+		threads: stats.threads,
+		uptime_sec: stats.uptime_sec,
+		bin_path: bin_path,
+		bin_exists: bin_exists,
+		core_version: core_version,
+		profile: trim(all.config.profile || 'default.yaml'),
+		transparent_proxy: (all.proxy.transparent_proxy == '1'),
+		proxy_mode: trim(all.proxy.proxy_mode || 'tun'),
+		api_port: int(all.mixin.api_port || 9090) || 9090,
+		api_secret: trim(all.mixin.api_secret || ''),
+		ui_name: trim(all.mixin.ui_name || all.core.ui_repo || 'zashboard'),
+		ui_installed: ui_installed,
+		tun_device: tun_dev,
+		tun_up: tun_up,
+		nft_tun_active: nft_tun_active,
+		nft_tproxy_active: nft_tproxy_active,
+		update_running: is_update_running(),
+		conflicts: detect_conflicts(),
+		arch: arch,
+		kernel: kernel
+	};
+}
+
+function handle_service_action(args) {
+	let act = trim(args.action || '');
+	if (act != 'start' && act != 'stop' && act != 'restart' && act != 'reload') {
+		return { ok: false, error: 'Unsupported action: ' + act };
+	}
+
+	if (act == 'start') {
+		let cur = uci.cursor();
+		cur.load('concord');
+		cur.set('concord', 'config', 'enabled', '1');
+		cur.commit('concord');
+	}
+
+	let r = run_cmd('/etc/init.d/concord ' + act);
+	return {
+		ok: r.code == 0,
+		code: r.code,
+		output: trim(r.out)
+	};
+}
+
+function handle_list_profiles() {
+	fs.mkdir(PROFILES_DIR, 493);
+	let entries = fs.lsdir(PROFILES_DIR) || [];
+	let list = [];
+	let all = get_cfg();
+	let active = trim(all.config.profile || 'default.yaml');
+
+	for (let name in entries) {
+		if (!match(name, /\.(ya?ml)$/i)) continue;
+		let full = PROFILES_DIR + '/' + name;
+		let st = fs.stat(full);
+		if (!st || st.type != 'file') continue;
+		push(list, {
+			name: name,
+			size: st.size || 0,
+			mtime: st.mtime || 0,
+			active: (name == active)
+		});
+	}
+
+	sort(list, (a, b) => (a.name < b.name ? -1 : (a.name > b.name ? 1 : 0)));
+	return { profiles: list, active: active };
+}
+
+function handle_read_profile(args) {
+	let name = safe_profile_name(args.name);
+	if (!name) return { ok: false, error: '非法文件名' };
+	let content = fs.readfile(PROFILES_DIR + '/' + name);
+	if (content == null) return { ok: false, error: '文件不存在: ' + name };
+	return { ok: true, name: name, content: content };
+}
+
+function handle_write_profile(args) {
+	let name = safe_profile_name(args.name);
+	if (!name) return { ok: false, error: '非法文件名（仅允许字母、数字、点、横线和下划线）' };
+	if (!match(name, /\.(ya?ml)$/i)) name = name + '.yaml';
+	if (type(args.content) != 'string') return { ok: false, error: '内容不能为空' };
+
+	fs.mkdir(PROFILES_DIR, 493);
+	if (!fs.writefile(PROFILES_DIR + '/' + name, args.content)) {
+		return { ok: false, error: '写入文件失败' };
+	}
+	return { ok: true, name: name };
+}
+
+function handle_delete_profile(args) {
+	let name = safe_profile_name(args.name);
+	if (!name) return { ok: false, error: '非法文件名' };
+	let all = get_cfg();
+	if (trim(all.config.profile || '') == name) {
+		return { ok: false, error: '无法删除当前正在使用的配置文件，请先切换其他配置' };
+	}
+	let full = PROFILES_DIR + '/' + name;
+	if (!fs.unlink(full)) {
+		return { ok: false, error: '删除失败' };
+	}
+	return { ok: true };
+}
+
+function handle_validate_profile(args) {
+	let name = safe_profile_name(args.name);
+	if (!name) return { ok: false, error: '非法文件名' };
+
+	let all = get_cfg();
+	let bin_path = trim(all.core.binary_path || '/usr/local/bin/concord');
+	let home_dir = trim(all.core.home_dir || '/etc/concord/run');
+	if (!fs.access(bin_path, 'x')) {
+		return { ok: false, error: 'Concord 内核未安装: ' + bin_path };
+	}
+
+	let src = PROFILES_DIR + '/' + name;
+	if (!fs.stat(src)) {
+		return { ok: false, error: '配置文件不存在: ' + name };
+	}
+
+	let tmp = '/tmp/concord_validate_' + name;
+	let build = run_cmd('/usr/libexec/concord/config_builder.uc ' + sh_quote(src) + ' ' + sh_quote(tmp));
+	if (build.code != 0) {
+		fs.unlink(tmp);
+		return { ok: false, error: '生成覆写配置失败: ' + trim(build.out) };
+	}
+
+	fs.mkdir(home_dir, 493);
+	let chk = run_cmd(sh_quote(bin_path) + ' -t -d ' + sh_quote(home_dir) + ' -c ' + sh_quote(tmp));
+	fs.unlink(tmp);
+
+	let parsed = null;
+	try {
+		parsed = json(chk.out);
+	} catch (e) {}
+
+	return {
+		ok: chk.code == 0,
+		code: chk.code,
+		report: parsed,
+		raw: trim(chk.out)
+	};
+}
+
+function handle_update_subscription(args) {
+	let sec = trim(args.section || '');
+	let cmd;
+	if (sec != '' && sec != 'all') {
+		if (!match(sec, /^[A-Za-z0-9_]+$/)) {
+			return { ok: false, error: '非法订阅 ID' };
+		}
+		cmd = '/usr/libexec/concord/subscription.sh one ' + sh_quote(sec);
+	} else {
+		cmd = '/usr/libexec/concord/subscription.sh all';
+	}
+	let r = run_cmd(cmd);
+	return {
+		ok: r.code == 0,
+		code: r.code,
+		output: trim(r.out)
+	};
+}
+
+function handle_check_update() {
+	let r = run_cmd('/usr/libexec/concord/updater.sh check');
+	let parsed = null;
+	try {
+		parsed = json(r.out);
+	} catch (e) {}
+	if (parsed) return parsed;
+	return { ok: false, error: trim(r.out) || '检查更新失败' };
+}
+
+function handle_update_core() {
+	if (is_update_running()) {
+		return { ok: false, error: '已有更新任务正在后台执行，请查看更新日志' };
+	}
+	fs.mkdir(STATE_DIR, 493);
+	run_cmd("sh -c 'nohup /usr/libexec/concord/updater.sh core </dev/null >/dev/null 2>&1 &'");
+	return { ok: true, message: '已启动后台下载更新 Concord 内核' };
+}
+
+function handle_update_ui(args) {
+	if (is_update_running()) {
+		return { ok: false, error: '已有更新任务正在后台执行，请查看更新日志' };
+	}
+	let repo = trim(args.repo || 'zashboard');
+	if (repo != 'zashboard' && repo != 'metacubexd' && repo != 'yacd') {
+		return { ok: false, error: '不支持的面板类型: ' + repo };
+	}
+	fs.mkdir(STATE_DIR, 493);
+	run_cmd("sh -c 'nohup /usr/libexec/concord/updater.sh ui " + repo + " </dev/null >/dev/null 2>&1 &'");
+	return { ok: true, message: '已启动后台下载更新 Web 面板 (' + repo + ')' };
+}
+
+function handle_read_log(args) {
+	let kind = trim(args.kind || 'service');
+	let lines = int(args.lines || 200) || 200;
+	if (lines < 10) lines = 10;
+	if (lines > 2000) lines = 2000;
+
+	if (kind == 'update') {
+		let txt = fs.readfile(UPDATE_LOG) || '';
+		return { ok: true, running: is_update_running(), content: txt };
+	}
+
+	if (kind == 'syslog') {
+		let r = run_cmd('logread -e concord | tail -n ' + lines);
+		return { ok: true, content: r.out };
+	}
+
+	let r = run_cmd('tail -n ' + lines + ' ' + sh_quote(LOG_FILE) + ' 2>/dev/null');
+	return { ok: true, content: r.out };
+}
+
+function handle_clear_log(args) {
+	let kind = trim(args.kind || 'service');
+	if (kind == 'update') {
+		fs.writefile(UPDATE_LOG, '');
+	} else {
+		fs.writefile(LOG_FILE, '');
+	}
+	return { ok: true };
+}
+
+function handle_read_final_config() {
+	let all = get_cfg();
+	let home_dir = trim(all.core.home_dir || '/etc/concord/run');
+	let p = home_dir + '/profile.yaml';
+	let content = fs.readfile(p);
+	if (content == null) {
+		return { ok: false, error: '尚未生成运行配置（请先启动或校验配置）' };
+	}
+	return { ok: true, path: p, content: content };
+}
+
+function handle_read_nftables() {
+	let r = run_cmd('/usr/libexec/concord/firewall.sh status');
+	return { ok: true, content: r.out };
+}
+
+function handle_check_env() {
+	let all = get_cfg();
+	let bin_path = trim(all.core.binary_path || '/usr/local/bin/concord');
+	let home_dir = trim(all.core.home_dir || '/etc/concord/run');
+	let items = [];
+
+	// 1. Architecture & libc
+	let arch = trim(run_cmd('uname -m').out);
+	let musl = run_cmd('ls /lib/ld-musl-*.so*').code == 0;
+	push(items, {
+		name: 'CPU 架构与 C 库',
+		ok: (arch == 'aarch64' || arch == 'x86_64'),
+		detail: arch + ' / ' + (musl ? 'musl' : 'glibc') + ' / Linux ' + trim(run_cmd('uname -r').out)
+	});
+
+	// 2. Concord binary & ldd
+	let bin_ok = fs.access(bin_path, 'x');
+	let bin_detail = '未安装 (' + bin_path + ')';
+	if (bin_ok) {
+		let vr = run_cmd(sh_quote(bin_path) + ' --version');
+		if (vr.code == 0) {
+			bin_detail = '已安装: ' + trim(vr.out);
+		} else {
+			bin_ok = false;
+			let ldd_out = trim(run_cmd('ldd ' + sh_quote(bin_path)).out);
+			bin_detail = '执行失败: ' + trim(vr.out) + (ldd_out ? (' | ldd: ' + ldd_out) : '');
+		}
+	}
+	push(items, { name: 'Concord 内核', ok: bin_ok, detail: bin_detail });
+
+	// 3. TUN device (/dev/net/tun)
+	let tun_ok = fs.stat('/dev/net/tun') != null;
+	push(items, {
+		name: 'TUN 内核模块 (kmod-tun)',
+		ok: tun_ok,
+		detail: tun_ok ? '/dev/net/tun 就绪' : '缺少 /dev/net/tun，请执行 opkg install kmod-tun'
+	});
+
+	// 4. nftables & fw4
+	let nft_ok = run_cmd('command -v nft').code == 0;
+	let fw4_ok = run_cmd('command -v fw4').code == 0;
+	push(items, {
+		name: 'nftables / firewall4 (fw4)',
+		ok: nft_ok,
+		detail: (nft_ok ? 'nft 就绪' : '缺少 nft') + ' | ' + (fw4_ok ? 'OpenWrt fw4 就绪' : '未检测到 fw4')
+	});
+
+	// 5. TProxy kernel module check
+	let tproxy_ok = (run_cmd('lsmod | grep -q nft_tproxy').code == 0) ||
+		(fs.stat('/lib/modules/' + trim(run_cmd('uname -r').out) + '/nft_tproxy.ko') != null);
+	push(items, {
+		name: 'TProxy 模块 (kmod-nft-tproxy)',
+		ok: tproxy_ok,
+		detail: tproxy_ok ? 'nft_tproxy 可用（支持 TProxy 模式）' : '未检测到 nft_tproxy（仅使用 TUN 模式则无需安装；如需 TProxy 请 opkg install kmod-nft-tproxy）'
+	});
+
+	// 6. curl / unzip
+	let curl_ok = run_cmd('command -v curl').code == 0;
+	let unzip_ok = run_cmd('command -v unzip').code == 0;
+	push(items, {
+		name: '下载与解压工具 (curl / unzip)',
+		ok: curl_ok,
+		detail: (curl_ok ? 'curl 就绪' : '缺少 curl') + ' | ' + (unzip_ok ? 'unzip 就绪' : '缺少 unzip（下载 zashboard 需要）')
+	});
+
+	// 7. Disk space on /etc/concord
+	let df_out = trim(run_cmd('df -h ' + sh_quote(fs.stat(home_dir) ? home_dir : '/etc') + ' | tail -n 1').out);
+	push(items, {
+		name: '可用存储空间',
+		ok: true,
+		detail: df_out
+	});
+
+	// 8. Conflicts
+	let conflicts = detect_conflicts();
+	push(items, {
+		name: '冲突代理插件检测',
+		ok: length(conflicts) == 0,
+		detail: length(conflicts) == 0 ? '未检测到正在运行的冲突代理内核' : ('检测到运行中: ' + join(', ', conflicts) + '（开启 Concord 透明代理前请先停用）')
+	});
+
+	return { ok: true, items: items };
+}
+
+const METHODS = {
+	status:              { args: {}, fn: handle_status },
+	service_action:      { args: { action: 'str' }, fn: handle_service_action },
+	list_profiles:       { args: {}, fn: handle_list_profiles },
+	read_profile:        { args: { name: 'str' }, fn: handle_read_profile },
+	write_profile:       { args: { name: 'str', content: 'str' }, fn: handle_write_profile },
+	delete_profile:      { args: { name: 'str' }, fn: handle_delete_profile },
+	validate_profile:    { args: { name: 'str' }, fn: handle_validate_profile },
+	update_subscription: { args: { section: 'str' }, fn: handle_update_subscription },
+	check_update:        { args: {}, fn: handle_check_update },
+	update_core:         { args: {}, fn: handle_update_core },
+	update_ui:           { args: { repo: 'str' }, fn: handle_update_ui },
+	read_log:            { args: { kind: 'str', lines: 200 }, fn: handle_read_log },
+	clear_log:           { args: { kind: 'str' }, fn: handle_clear_log },
+	check_env:           { args: {}, fn: handle_check_env },
+	read_final_config:   { args: {}, fn: handle_read_final_config },
+	read_nftables:       { args: {}, fn: handle_read_nftables }
+};
+
+if (ARGV[0] == 'list') {
+	let spec = {};
+	for (let k, v in METHODS) spec[k] = v.args;
+	printf('%J\n', spec);
+	exit(0);
+}
+
+if (ARGV[0] == 'call') {
+	let method = ARGV[1];
+	let entry = METHODS[method];
+	if (!entry) {
+		printf('%J\n', { ok: false, error: 'Unknown method: ' + method });
+		exit(1);
+	}
+	let raw = fs.stdin.read('all') || '{}';
+	let params = {};
+	try {
+		params = json(raw) || {};
+	} catch (e) {
+		params = {};
+	}
+	let res = entry.fn(params);
+	printf('%J\n', res);
+	exit(0);
+}
+
+warn('Usage: luci.concord {list|call <method>}\n');
+exit(1);
