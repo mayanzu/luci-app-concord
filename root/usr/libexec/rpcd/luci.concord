@@ -167,10 +167,10 @@ function handle_service_action(args) {
 		return { ok: false, error: 'Unsupported action: ' + act };
 	}
 
-	if (act == 'start') {
+	if (act == 'start' || act == 'stop') {
 		let cur = uci.cursor();
 		cur.load('concord');
-		cur.set('concord', 'config', 'enabled', '1');
+		cur.set('concord', 'config', 'enabled', act == 'start' ? '1' : '0');
 		cur.commit('concord');
 	}
 

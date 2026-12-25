@@ -250,6 +250,9 @@ function main() {
 			}
 			push(header, '  respect-rules: ' + (respect_rules ? 'true' : 'false'));
 			for (let l in yaml_list('default-nameserver', def_ns, '  ')) push(header, l);
+			if (respect_rules) {
+				for (let l in yaml_list('proxy-server-nameserver', def_ns, '  ')) push(header, l);
+			}
 			for (let l in yaml_list('nameserver', ns, '  ')) push(header, l);
 			if (enhanced_mode == 'fake-ip') {
 				for (let l in yaml_list('fake-ip-filter', fake_filter, '  ')) push(header, l);

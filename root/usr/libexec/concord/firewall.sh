@@ -131,6 +131,7 @@ build_acl_rule() {
 }
 
 apply_tproxy() {
+	modprobe nft_tproxy 2>/dev/null || true
 	cleanup_tproxy
 	setup_tproxy_routes
 
@@ -148,6 +149,7 @@ table inet $TABLE_NAME {
 	set reserved_ip4 {
 		type ipv4_addr
 		flags interval
+		auto-merge
 		elements = {
 			0.0.0.0/8,
 			10.0.0.0/8,
@@ -162,14 +164,14 @@ table inet $TABLE_NAME {
 			198.51.100.0/24,
 			203.0.113.0/24,
 			224.0.0.0/4,
-			240.0.0.0/4,
-			255.255.255.255/32
+			240.0.0.0/4
 		}
 	}
 
 	set reserved_ip6 {
 		type ipv6_addr
 		flags interval
+		auto-merge
 		elements = {
 			::/128,
 			::1/128,
@@ -185,10 +187,10 @@ table inet $TABLE_NAME {
 EOF
 
 		if [ -n "$ACL_IPV4" ]; then
-			printf '\tset acl_ip4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { %s }\n\t}\n' "$ACL_IPV4"
+			printf '\tset acl_ip4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { %s }\n\t}\n' "$ACL_IPV4"
 		fi
 		if [ -n "$ACL_IPV6" ]; then
-			printf '\tset acl_ip6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { %s }\n\t}\n' "$ACL_IPV6"
+			printf '\tset acl_ip6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { %s }\n\t}\n' "$ACL_IPV6"
 		fi
 		if [ -n "$ACL_MAC" ]; then
 			printf '\tset acl_mac {\n\t\ttype ether_addr\n\t\telements = { %s }\n\t}\n' "$ACL_MAC"
