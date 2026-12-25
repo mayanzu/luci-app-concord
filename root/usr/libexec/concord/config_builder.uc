@@ -123,6 +123,36 @@ function strip_top_keys(content, remove_map) {
 	return join('\n', out);
 }
 
+function prepend_custom_rules(yaml_text, rules_file) {
+	let raw_rules = fs.readfile(rules_file);
+	if (raw_rules == null) return yaml_text;
+
+	let custom = [];
+	for (let line in split(replace(raw_rules, /\r\n/g, '\n'), '\n')) {
+		let t = trim(line);
+		if (t == '' || substr(t, 0, 1) == '#') continue;
+		if (substr(t, 0, 2) == '- ') t = trim(substr(t, 2));
+		if (t != '') push(custom, '  - ' + yaml_quote(t));
+	}
+	if (length(custom) == 0) return yaml_text;
+
+	let lines = split(yaml_text, '\n');
+	let out = [];
+	let injected = false;
+	for (let i = 0; i < length(lines); i++) {
+		push(out, lines[i]);
+		if (!injected && match(lines[i], /^rules:\s*$/)) {
+			for (let r in custom) push(out, r);
+			injected = true;
+		}
+	}
+	if (!injected) {
+		push(out, 'rules:');
+		for (let r in custom) push(out, r);
+	}
+	return join('\n', out);
+}
+
 function main() {
 	let src_path = ARGV[0];
 	let dst_path = ARGV[1];
@@ -315,6 +345,7 @@ function main() {
 	}
 
 	let stripped = strip_top_keys(raw, remove_keys);
+	stripped = prepend_custom_rules(stripped, '/etc/concord/custom_rules.txt');
 	let final_yaml = join('\n', header) + '\n\n' + stripped + '\n';
 
 	if (!fs.writefile(dst_path, final_yaml)) {
