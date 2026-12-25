@@ -403,6 +403,21 @@ tune_nic_and_cpu() {
 	echo 4096 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
 	echo 4096 > /sys/class/net/eth0/queues/rx-0/rps_flow_cnt 2>/dev/null || true
 
+	sysctl -w net.core.netdev_max_backlog=4096 >/dev/null 2>&1 || true
+	sysctl -w net.core.netdev_budget=600 >/dev/null 2>&1 || true
+
+	if command -v ethtool >/dev/null 2>&1; then
+		local cur_rx
+		cur_rx="$(ethtool -g eth0 2>/dev/null | awk '/Current hardware settings/{f=1;next} f && /^RX:/{print $2;exit}')"
+		if [ -n "$cur_rx" ] && [ "$cur_rx" -lt 1024 ] 2>/dev/null; then
+			ethtool -G eth0 rx 1024 tx 1024 >/dev/null 2>&1 || true
+		fi
+	fi
+
+	for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+		[ -w "$gov" ] && echo performance > "$gov" 2>/dev/null || true
+	done
+
 	if command -v taskset >/dev/null 2>&1; then
 		local cpid
 		cpid="$(pgrep -f '/usr/local/bin/concord run' 2>/dev/null | head -n1 || true)"
