@@ -51,6 +51,11 @@ return view.extend({
 		o.default = '1';
 		o.depends({ transparent_proxy: '1', proxy_mode: 'tproxy' });
 
+		o = s.option(form.Flag, 'bypass_china_mainland_ip', _('nftables 层绕过中国大陆 IP (极速国内直连)'));
+		o.default = '0';
+		o.depends({ transparent_proxy: '1', proxy_mode: 'tproxy' });
+		o.description = _('开启后将 /etc/concord/china_ip4.txt 加载进 nftables 集合，配合 DNS fake-ip-filter 中的 geosite:cn 使用，国内流量直接走内核转发，大幅降低单臂旁路由 CPU 软中断。');
+
 		// DNS takeover
 		s = m.section(form.NamedSection, 'proxy', 'proxy', _('DNS 接管策略'));
 		s.addremove = false;

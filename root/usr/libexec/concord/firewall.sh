@@ -16,6 +16,7 @@ load_uci() {
 	config_get_bool IPV6_PROXY proxy ipv6_proxy 1
 	config_get_bool ROUTER_PROXY proxy router_proxy 1
 	config_get_bool LAN_PROXY proxy lan_proxy 1
+	config_get_bool BYPASS_CN proxy bypass_china_mainland_ip 0
 	config_get ACL_MODE proxy access_control_mode "all"
 	config_get ROUTING_MARK proxy routing_mark "0x0162"
 	config_get TPROXY_FWMARK proxy tproxy_fwmark "0x0163"
@@ -196,6 +197,16 @@ EOF
 			printf '\tset acl_mac {\n\t\ttype ether_addr\n\t\telements = { %s }\n\t}\n' "$ACL_MAC"
 		fi
 
+		local has_cn4=0
+		if [ "$BYPASS_CN" -eq 1 ] && [ -s /etc/concord/china_ip4.txt ]; then
+			local cn_elems
+			cn_elems="$(awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/ {printf "%s%s", sep, $1; sep=", "}' /etc/concord/china_ip4.txt)"
+			if [ -n "$cn_elems" ]; then
+				printf '\tset china_ip4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { %s }\n\t}\n' "$cn_elems"
+				has_cn4=1
+			fi
+		fi
+
 		# DNS hijack via dstnat (for LAN devices querying port 53 directly)
 		if [ "$DNS_HIJACK_MODE" != "off" ] && [ "$LAN_PROXY" -eq 1 ]; then
 			cat <<EOF
@@ -225,8 +236,9 @@ EOF
 				cat <<EOF
 		meta nfproto ipv4 ip daddr $fake_ip_v4 tcp dport $PROXY_TCP_DPORT redirect to :$REDIR_PORT
 		meta nfproto ipv4 ip daddr @reserved_ip4 return
-		meta nfproto ipv4 tcp dport $PROXY_TCP_DPORT redirect to :$REDIR_PORT
 EOF
+				[ "$has_cn4" -eq 1 ] && printf '\t\tmeta nfproto ipv4 ip daddr @china_ip4 return\n'
+				printf '\t\tmeta nfproto ipv4 tcp dport %s redirect to :%s\n' "$PROXY_TCP_DPORT" "$REDIR_PORT"
 			fi
 			if [ "$IPV6_PROXY" -eq 1 ]; then
 				build_acl_rule "ip6"
@@ -261,6 +273,7 @@ EOF
 				build_acl_rule "ip"
 				printf '\t\tmeta nfproto ipv4 ip daddr %s jump tproxy_lan_v4\n' "$fake_ip_v4"
 				printf '\t\tmeta nfproto ipv4 ip daddr @reserved_ip4 return\n'
+				[ "$has_cn4" -eq 1 ] && printf '\t\tmeta nfproto ipv4 ip daddr @china_ip4 return\n'
 				printf '\t\tmeta nfproto ipv4 jump tproxy_lan_v4\n'
 			fi
 			if [ "$IPV6_PROXY" -eq 1 ]; then
@@ -325,6 +338,9 @@ EOF
 				cat <<EOF
 		meta nfproto ipv4 ip daddr $fake_ip_v4 meta l4proto { tcp, udp } meta mark set $TPROXY_FWMARK accept
 		meta nfproto ipv4 ip daddr @reserved_ip4 return
+EOF
+				[ "$has_cn4" -eq 1 ] && printf '\t\tmeta nfproto ipv4 ip daddr @china_ip4 return\n'
+				cat <<EOF
 		meta nfproto ipv4 meta l4proto tcp tcp dport $PROXY_TCP_DPORT meta mark set $TPROXY_FWMARK accept
 		meta nfproto ipv4 meta l4proto udp udp dport $PROXY_UDP_DPORT meta mark set $TPROXY_FWMARK accept
 EOF
@@ -351,7 +367,47 @@ EOF
 	# Ensure IP forwarding is enabled for gateway / side-router mode
 	sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 	sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
+	tune_nic_and_cpu
 	return 0
+}
+
+tune_nic_and_cpu() {
+	# On single-queue 4-core ARM64 side-routers (e.g., Phicomm N1), isolate eth0 IRQ CPU
+	# from RPS so the IRQ core focuses 100% on NIC hard IRQ + NAPI + TX completion.
+	local ncpu
+	ncpu="$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+	[ "$ncpu" -ge 4 ] || return 0
+	[ -w /sys/class/net/eth0/queues/rx-0/rps_cpus ] || return 0
+
+	local irq_cpu
+	irq_cpu="$(awk '
+		/eth0/ {
+			maxv = -1; idx = -1;
+			for (i = 2; i <= 5; i++) {
+				if ($i + 0 > maxv) { maxv = $i + 0; idx = i - 2; }
+			}
+			if (idx >= 0) print idx;
+			exit;
+		}
+	' /proc/interrupts 2>/dev/null || true)"
+
+	local mask="7"
+	case "$irq_cpu" in
+		0) mask="e" ;;
+		1) mask="d" ;;
+		2) mask="b" ;;
+		3) mask="7" ;;
+	esac
+
+	echo "$mask" > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null || true
+	echo 4096 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
+	echo 4096 > /sys/class/net/eth0/queues/rx-0/rps_flow_cnt 2>/dev/null || true
+
+	if command -v taskset >/dev/null 2>&1; then
+		local cpid
+		cpid="$(pgrep -f '/usr/local/bin/concord run' 2>/dev/null | head -n1 || true)"
+		[ -n "$cpid" ] && taskset -p "0x$mask" "$cpid" >/dev/null 2>&1 || true
+	fi
 }
 
 apply_tun_helpers() {
@@ -360,6 +416,7 @@ apply_tun_helpers() {
 	# Ensure IP forwarding is enabled so LAN clients can route through the N1 side-router/main-router.
 	sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 	sysctl -w net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
+	tune_nic_and_cpu
 	return 0
 }
 

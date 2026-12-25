@@ -103,7 +103,22 @@ start_service() {
 	log_msg "INFO" "Starting Concord core ($BIN_PATH) with profile $PROFILE"
 
 	procd_open_instance "$NAME"
-	procd_set_param command "$BIN_PATH" run -d "$HOME_DIR" -c "$generated"
+	local ncpu taskset_bin
+	ncpu="$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+	taskset_bin="$(command -v taskset 2>/dev/null || true)"
+	if [ "$ncpu" -ge 4 ] && [ -n "$taskset_bin" ]; then
+		local irq_cpu mask="7"
+		irq_cpu="$(awk '/eth0/{m=-1;idx=-1;for(i=2;i<=5;i++)if($i+0>m){m=$i+0;idx=i-2}if(idx>=0)print idx;exit}' /proc/interrupts 2>/dev/null || true)"
+		case "$irq_cpu" in
+			0) mask="e" ;;
+			1) mask="d" ;;
+			2) mask="b" ;;
+			3) mask="7" ;;
+		esac
+		procd_set_param command "$taskset_bin" "0x$mask" "$BIN_PATH" run -d "$HOME_DIR" -c "$generated"
+	else
+		procd_set_param command "$BIN_PATH" run -d "$HOME_DIR" -c "$generated"
+	fi
 	if [ "$MEM_WATCHDOG" -eq 1 ]; then
 		procd_append_param command --memory-watchdog
 	fi
