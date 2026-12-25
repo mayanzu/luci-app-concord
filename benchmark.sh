@@ -52,7 +52,7 @@ echo "============================================================"
 echo "  Concord vs mihomo Local Benchmark (OpenWrt / iStoreOS)"
 echo "============================================================"
 echo "System : $(uname -m) | Kernel $(uname -r)"
-echo "CPU    : $(grep -m1 'model name\|Hardware' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^[[:space:]]*//' || echo 'ARM64') ($(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo) cores)"
+echo "CPU    : $(tr -d '\0' < /proc/device-tree/model 2>/dev/null || grep -m1 'model name\|Hardware' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^[[:space:]]*//' || echo 'ARM64') ($(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo) cores)"
 echo "Memory : $(awk '/MemTotal/ {printf "%.0f MiB", $2/1024}' /proc/meminfo)"
 echo "mihomo : $MIHOMO_BIN ($("$MIHOMO_BIN" -v 2>&1 | head -n1))"
 echo "concord: $CONCORD_BIN ($("$CONCORD_BIN" --version 2>&1 | head -n1))"
@@ -155,14 +155,12 @@ bench_core() {
 
 	# Wait for proxy port ready
 	local tries=0
-	while [ "$tries" -lt 40 ]; do
-		if curl -fsS -x "http://127.0.0.1:${CLIENT_PORT}" --resolve "direct.bench:${ORIGIN_PORT}:127.0.0.1" "http://direct.bench:${ORIGIN_PORT}/ping.txt" >/dev/null 2>&1; then
+	while [ "$tries" -lt 15 ]; do
+		if curl -fsS -x "http://127.0.0.1:${CLIENT_PORT}" "http://direct.bench:${ORIGIN_PORT}/ping.txt" >/dev/null 2>&1; then
 			break
 		fi
-		# Fallback: proxy resolves direct.bench? Wait—when using HTTP proxy, client sends Host direct.bench;
-		# add hosts mapping so both cores resolve direct.bench & ss.bench to 127.0.0.1 without external DNS!
 		tries=$((tries + 1))
-		sleep 0.2
+		sleep 1
 	done
 
 	if ! kill -0 "$pid" 2>/dev/null; then
