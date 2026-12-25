@@ -114,7 +114,7 @@ function handle_status() {
 	let home_dir = trim(all.core.home_dir || '/etc/concord/run');
 	let tun_dev = trim(all.mixin.tun_device || 'concord0');
 
-	let bin_exists = fs.access(bin_path, 'x');
+	let bin_exists = !!fs.access(bin_path, 'x');
 	let core_version = '';
 	if (bin_exists) {
 		let vr = run_cmd(sh_quote(bin_path) + ' --version');
@@ -394,7 +394,7 @@ function handle_check_env() {
 	});
 
 	// 2. Concord binary & ldd
-	let bin_ok = fs.access(bin_path, 'x');
+	let bin_ok = !!fs.access(bin_path, 'x');
 	let bin_detail = '未安装 (' + bin_path + ')';
 	if (bin_ok) {
 		let vr = run_cmd(sh_quote(bin_path) + ' --version');

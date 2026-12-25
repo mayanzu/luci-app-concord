@@ -1,8 +1,6 @@
 #!/bin/sh
 # Concord multi-subscription downloader & atomic validator
 
-set -u
-
 . /lib/functions.sh
 
 PROFILES_DIR="/etc/concord/profiles"

@@ -1,8 +1,6 @@
 #!/bin/sh
 # Sync Concord cron jobs (scheduled restart & subscription auto-update)
 
-set -u
-
 . /lib/functions.sh
 
 CRON_FILE="/etc/crontabs/root"

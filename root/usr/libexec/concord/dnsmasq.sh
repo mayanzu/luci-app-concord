@@ -1,8 +1,6 @@
 #!/bin/sh
 # Optional dnsmasq forwarding takeover & clean rollback for Concord
 
-set -u
-
 . /lib/functions.sh
 
 STATE_DIR="/var/run/concord"

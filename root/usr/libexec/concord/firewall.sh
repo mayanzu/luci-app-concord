@@ -1,8 +1,6 @@
 #!/bin/sh
 # Concord transparent proxy firewall & policy routing helper for OpenWrt 24.10 (nftables / fw4)
 
-set -u
-
 . /lib/functions.sh
 
 TABLE_NAME="concord_tproxy"

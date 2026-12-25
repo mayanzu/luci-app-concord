@@ -1,8 +1,6 @@
 #!/bin/sh
 # Concord core & Web UI (zashboard / metacubexd / yacd) downloader & updater
 
-set -u
-
 . /lib/functions.sh
 
 STATE_DIR="/var/run/concord"
