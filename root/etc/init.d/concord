@@ -51,7 +51,7 @@ prepare_profile() {
 
 	if [ "$TEST_PROFILE" -eq 1 ]; then
 		local out
-		out="$("$BIN_PATH" -t -d "$HOME_DIR" -c "$generated" 2>&1)"
+		out="$("$BIN_PATH" -t -c "$generated" 2>&1)"
 		local rc=$?
 		printf '%s\n' "$out" > "$STATE_DIR/last_validate.json"
 		if [ "$rc" -ne 0 ]; then

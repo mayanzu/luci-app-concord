@@ -91,7 +91,7 @@ update_one() {
 		local test_file="/tmp/concord_sub_${section}_built.yaml"
 		if /usr/libexec/concord/config_builder.uc "$tmp_file" "$test_file" 2>>"$LOG_FILE"; then
 			local check_out
-			check_out="$("$BIN_PATH" -t -d "$HOME_DIR" -c "$test_file" 2>&1)"
+			check_out="$("$BIN_PATH" -t -c "$test_file" 2>&1)"
 			local rc=$?
 			rm -f "$test_file"
 			if [ "$rc" -ne 0 ]; then

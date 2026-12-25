@@ -265,7 +265,7 @@ function handle_validate_profile(args) {
 	}
 
 	fs.mkdir(home_dir, 493);
-	let chk = run_cmd(sh_quote(bin_path) + ' -t -d ' + sh_quote(home_dir) + ' -c ' + sh_quote(tmp));
+	let chk = run_cmd(sh_quote(bin_path) + ' -t -c ' + sh_quote(tmp));
 	fs.unlink(tmp);
 
 	let parsed = null;
