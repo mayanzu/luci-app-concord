@@ -41,6 +41,19 @@ return view.extend({
 		o.default = '1';
 		o.depends('enable_mixin', '1');
 
+		o = s.option(form.Flag, 'store_selected', _('记住手选节点 (profile.store-selected)'));
+		o.default = '1';
+		o.depends('enable_mixin', '1');
+
+		o = s.option(form.Flag, 'store_fake_ip', _('持久化 Fake-IP 缓存 (profile.store-fake-ip)'));
+		o.default = '1';
+		o.depends('enable_mixin', '1');
+
+		o = s.option(form.Flag, 'sniffer_enable', _('启用域名嗅探 (sniffer HTTP/TLS/QUIC)'));
+		o.default = '1';
+		o.depends('enable_mixin', '1');
+		o.description = _('对纯 IP 或内置 DoH 的 App 识别真实域名，防止分流漏判。');
+
 		o = s.option(form.Value, 'mixed_port', _('混合代理端口 (mixed-port)'));
 		o.datatype = 'port';
 		o.default = '7890';

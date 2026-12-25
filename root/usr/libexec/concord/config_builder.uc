@@ -228,7 +228,8 @@ function main() {
 		for (let k in [
 			'allow-lan', 'mode', 'mixed-port', 'ipv6',
 			'unified-delay', 'tcp-concurrent',
-			'external-controller', 'secret', 'external-ui'
+			'external-controller', 'secret', 'external-ui',
+			'profile', 'sniffer'
 		]) {
 			remove_keys[k] = true;
 		}
@@ -239,6 +240,30 @@ function main() {
 		push(header, 'ipv6: ' + (ipv6 ? 'true' : 'false'));
 		push(header, 'unified-delay: ' + (unified_delay ? 'true' : 'false'));
 		push(header, 'tcp-concurrent: ' + (tcp_concurrent ? 'true' : 'false'));
+
+		// Persist selected proxy nodes & fake-ip mappings across restarts
+		let store_selected = as_bool(mixin.store_selected, true);
+		let store_fake_ip = as_bool(mixin.store_fake_ip, true);
+		push(header, 'profile:');
+		push(header, '  store-selected: ' + (store_selected ? 'true' : 'false'));
+		push(header, '  store-fake-ip: ' + (store_fake_ip ? 'true' : 'false'));
+
+		// Domain sniffing for pure-IP / custom-DoH apps
+		if (as_bool(mixin.sniffer_enable, true)) {
+			push(header, 'sniffer:');
+			push(header, '  enable: true');
+			push(header, '  force-dns-mapping: true');
+			push(header, '  parse-pure-ip: true');
+			push(header, '  override-destination: true');
+			push(header, '  sniff:');
+			push(header, '    HTTP:');
+			push(header, '      ports: [80, 8080-8880]');
+			push(header, '      override-destination: true');
+			push(header, '    TLS:');
+			push(header, '      ports: [443, 8443]');
+			push(header, '    QUIC:');
+			push(header, '      ports: [443, 8443]');
+		}
 
 		if (api_port > 0) {
 			push(header, 'external-controller: ' + yaml_quote(api_listen + ':' + api_port));
@@ -262,7 +287,10 @@ function main() {
 			let dns_ipv6 = as_bool(mixin.dns_ipv6, true);
 			let respect_rules = as_bool(mixin.dns_respect_rules, false);
 			let def_ns = split_list(mixin.dns_default_nameserver);
+			let proxy_ns = split_list(mixin.dns_proxy_server_nameserver);
+			let direct_ns = split_list(mixin.dns_direct_nameserver);
 			let ns = split_list(mixin.dns_nameserver);
+			let cn_policy_ns = split_list(mixin.dns_cn_nameserver);
 			let fake_filter = split_list(mixin.dns_fake_ip_filter);
 
 			if (length(def_ns) == 0) def_ns = [ '223.5.5.5', '119.29.29.29' ];
@@ -280,10 +308,22 @@ function main() {
 			}
 			push(header, '  respect-rules: ' + (respect_rules ? 'true' : 'false'));
 			for (let l in yaml_list('default-nameserver', def_ns, '  ')) push(header, l);
-			if (respect_rules) {
+			if (length(proxy_ns) > 0) {
+				for (let l in yaml_list('proxy-server-nameserver', proxy_ns, '  ')) push(header, l);
+			} else if (respect_rules) {
 				for (let l in yaml_list('proxy-server-nameserver', def_ns, '  ')) push(header, l);
 			}
+			if (length(direct_ns) > 0) {
+				for (let l in yaml_list('direct-nameserver', direct_ns, '  ')) push(header, l);
+			}
 			for (let l in yaml_list('nameserver', ns, '  ')) push(header, l);
+			if (length(cn_policy_ns) > 0) {
+				push(header, '  nameserver-policy:');
+				push(header, '    "geosite:private,cn":');
+				for (let item in cn_policy_ns) {
+					push(header, '      - ' + yaml_quote(item));
+				}
+			}
 			if (enhanced_mode == 'fake-ip') {
 				for (let l in yaml_list('fake-ip-filter', fake_filter, '  ')) push(header, l);
 			}

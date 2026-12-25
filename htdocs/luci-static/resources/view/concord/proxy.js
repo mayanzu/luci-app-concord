@@ -61,10 +61,15 @@ return view.extend({
 		s.addremove = false;
 
 		o = s.option(form.ListValue, 'dns_hijack_mode', _('53 端口 DNS 劫持'));
-		o.value('auto', _('自动劫持局域网 53 端口到 Concord DNS (推荐)'));
+		o.value('auto', _('自动劫持局域网 53 端口到目标 DNS 端口 (推荐)'));
 		o.value('off', _('关闭 53 端口劫持'));
 		o.default = 'auto';
 		o.depends('transparent_proxy', '1');
+
+		o = s.option(form.Value, 'dns_hijack_port', _('DNS 劫持目标端口'));
+		o.datatype = 'port';
+		o.placeholder = _('留空默认转发到 Concord DNS (1053)；若配合 AdGuardHome(:53) 去广告请填 53');
+		o.depends({ transparent_proxy: '1', proxy_mode: 'tproxy', dns_hijack_mode: 'auto' });
 
 		o = s.option(form.Flag, 'dnsmasq_takeover', _('自动配置 dnsmasq 转发到 Concord DNS'));
 		o.default = '0';

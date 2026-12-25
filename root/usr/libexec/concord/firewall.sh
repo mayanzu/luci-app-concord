@@ -22,6 +22,7 @@ load_uci() {
 	config_get TPROXY_FWMARK proxy tproxy_fwmark "0x0163"
 	config_get TPROXY_TABLE proxy tproxy_table "162"
 	config_get DNS_HIJACK_MODE proxy dns_hijack_mode "auto"
+	config_get DNS_HIJACK_PORT proxy dns_hijack_port ""
 	config_get PROXY_TCP_DPORT proxy proxy_tcp_dport "0-65535"
 	config_get PROXY_UDP_DPORT proxy proxy_udp_dport "0-65535"
 
@@ -32,6 +33,7 @@ load_uci() {
 
 	DNS_PORT="${DNS_LISTEN##*:}"
 	[ -n "$DNS_PORT" ] || DNS_PORT="1053"
+	[ -n "$DNS_HIJACK_PORT" ] || DNS_HIJACK_PORT="$DNS_PORT"
 
 	ACL_IPV4=""
 	ACL_IPV6=""
@@ -215,7 +217,7 @@ EOF
 		type nat hook prerouting priority dstnat + 1; policy accept;
 		iifname "lo" return
 		meta mark $ROUTING_MARK return
-		meta l4proto { tcp, udp } th dport 53 redirect to :$DNS_PORT
+		meta l4proto { tcp, udp } th dport 53 redirect to :$DNS_HIJACK_PORT
 	}
 EOF
 		fi
