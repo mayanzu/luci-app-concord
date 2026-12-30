@@ -21,6 +21,15 @@ load_core_env() {
 	config_get BIN_PATH core binary_path "/usr/local/bin/concord"
 	config_get HOME_DIR core home_dir "/etc/concord/run"
 	config_get ACTIVE_PROFILE config profile "default.yaml"
+	config_get MIXED_PORT mixin mixed_port "7890"
+}
+
+detect_local_proxy() {
+	[ -n "$MIXED_PORT" ] || return 0
+	if netstat -tln 2>/dev/null | grep -q ":${MIXED_PORT}[[:space:]]" || \
+		ss -tln 2>/dev/null | grep -q ":${MIXED_PORT}[[:space:]]"; then
+		echo "http://127.0.0.1:${MIXED_PORT}"
+	fi
 }
 
 sanitize_name() {
@@ -68,9 +77,25 @@ update_one() {
 		-D "$hdr_file" \
 		-o "$tmp_file" \
 		"$url" 2>>"$LOG_FILE"; then
-		rm -f "$tmp_file" "$hdr_file"
-		log_msg "ERROR" "Download failed for subscription '$name'"
-		return 1
+		local lp
+		lp="$(detect_local_proxy)"
+		if [ -n "$lp" ]; then
+			log_msg "WARN" "Direct download failed for '$name', retrying via local proxy ($lp)"
+			rm -f "$tmp_file" "$hdr_file"
+			if ! curl -fsSL -x "$lp" --connect-timeout 15 --max-time 60 \
+				-A "$ua" \
+				-D "$hdr_file" \
+				-o "$tmp_file" \
+				"$url" 2>>"$LOG_FILE"; then
+				rm -f "$tmp_file" "$hdr_file"
+				log_msg "ERROR" "Download failed for subscription '$name'"
+				return 1
+			fi
+		else
+			rm -f "$tmp_file" "$hdr_file"
+			log_msg "ERROR" "Download failed for subscription '$name'"
+			return 1
+		fi
 	fi
 
 	if [ ! -s "$tmp_file" ]; then

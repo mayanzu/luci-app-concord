@@ -101,7 +101,7 @@ return view.extend({
 
 		o = s.option(form.Value, 'github_proxy', _('GitHub 下载加速前缀'));
 		o.placeholder = '例如 https://gh-proxy.com';
-		o.description = _('留空直连 GitHub；若路由器直连 GitHub 较慢，可填入镜像前缀用于下载内核与面板。');
+		o.description = _('留空时若 Concord 正在运行将自动优先通过本机混合代理端口下载；若未启动代理或直连 GitHub 较慢，可填入镜像前缀用于下载内核与面板。');
 
 		o = s.option(form.Flag, 'include_tsnet', _('更新内核时包含 Tailscale 库 (libconcord_tsnet.so)'));
 		o.default = '0';

@@ -6,6 +6,7 @@
 STATE_DIR="/var/run/concord"
 TASK_LOG="$STATE_DIR/update.log"
 TASK_PID="$STATE_DIR/update.pid"
+CORE_TAG_FILE="/etc/concord/.core_tag"
 
 log_task() {
 	local ts
@@ -22,6 +23,41 @@ load_uci() {
 	config_get GH_PROXY core github_proxy ""
 	config_get_bool INCLUDE_TSNET core include_tsnet 0
 	config_get UI_REPO core ui_repo "zashboard"
+	config_get MIXED_PORT mixin mixed_port "7890"
+}
+
+detect_local_proxy() {
+	[ -n "$GH_PROXY" ] && return 0
+	[ -n "$MIXED_PORT" ] || return 0
+	if netstat -tln 2>/dev/null | grep -q ":${MIXED_PORT}[[:space:]]" || \
+		ss -tln 2>/dev/null | grep -q ":${MIXED_PORT}[[:space:]]"; then
+		echo "http://127.0.0.1:${MIXED_PORT}"
+	fi
+}
+
+curl_api() {
+	local lp
+	if curl "$@"; then
+		return 0
+	fi
+	lp="$(detect_local_proxy)"
+	if [ -n "$lp" ]; then
+		curl -x "$lp" "$@"
+		return $?
+	fi
+	return 1
+}
+
+curl_dl() {
+	local lp
+	lp="$(detect_local_proxy)"
+	if [ -n "$lp" ]; then
+		if curl -x "$lp" "$@"; then
+			return 0
+		fi
+		log_task "WARN: 通过本机代理 ($lp) 下载失败，尝试直连..."
+	fi
+	curl "$@"
 }
 
 prefix_url() {
@@ -58,7 +94,7 @@ detect_target() {
 check_latest() {
 	local api_url="https://api.github.com/repos/concord-net/concord/releases/latest"
 	local resp tag
-	resp="$(curl -fsSL --connect-timeout 10 --max-time 20 -H "User-Agent: luci-app-concord" "$api_url" 2>/dev/null)" || {
+	resp="$(curl_api -fsSL --connect-timeout 10 --max-time 20 -H "User-Agent: luci-app-concord" "$api_url" 2>/dev/null)" || {
 		printf '{"ok":false,"error":"无法连接 GitHub API，请检查网络或设置镜像加速"}\n'
 		return 1
 	}
@@ -72,6 +108,15 @@ check_latest() {
 	local cur="未安装"
 	if [ -x "$BIN_PATH" ]; then
 		cur="$("$BIN_PATH" --version 2>/dev/null | head -n1 || echo "未知")"
+		if [ -f "$CORE_TAG_FILE" ]; then
+			local saved_tag saved_base cur_base
+			saved_tag="$(head -n1 "$CORE_TAG_FILE" 2>/dev/null | tr -d '\r\n')"
+			saved_base="$(printf '%s' "$saved_tag" | sed 's/^v//; s/+.*//')"
+			cur_base="$(printf '%s' "$cur" | sed 's/^v//; s/+.*//')"
+			if [ -n "$saved_tag" ] && [ "$saved_base" = "$cur_base" ] && [ "$saved_tag" != "$cur" ]; then
+				cur="${cur} (${saved_tag})"
+			fi
+		fi
 	fi
 
 	local target
@@ -97,7 +142,7 @@ do_update_core() {
 	log_task "正在查询 concord-net/concord 最新版本..."
 
 	local resp tag asset_ver
-	resp="$(curl -fsSL --connect-timeout 15 --max-time 30 -H "User-Agent: luci-app-concord" "$api_url" 2>>"$TASK_LOG")" || {
+	resp="$(curl_api -fsSL --connect-timeout 15 --max-time 30 -H "User-Agent: luci-app-concord" "$api_url" 2>>"$TASK_LOG")" || {
 		log_task "ERROR: 请求 GitHub API 失败，请确认网络或配置 GitHub 加速前缀"
 		return 1
 	}
@@ -131,15 +176,21 @@ do_update_core() {
 	rm -rf "$tmp_dir"
 	mkdir -p "$tmp_dir"
 
-	log_task "开始下载: $dl_url"
-	if ! curl -fSL --connect-timeout 20 --max-time 300 -o "$tmp_dir/$file_name" "$dl_url" 2>>"$TASK_LOG"; then
+	local lp
+	lp="$(detect_local_proxy)"
+	if [ -n "$lp" ]; then
+		log_task "开始下载 (使用本机代理 $lp): $dl_url"
+	else
+		log_task "开始下载: $dl_url"
+	fi
+	if ! curl_dl -fsSL --connect-timeout 20 --max-time 300 -o "$tmp_dir/$file_name" "$dl_url" 2>>"$TASK_LOG"; then
 		log_task "ERROR: 内核文件下载失败"
 		rm -rf "$tmp_dir"
 		return 1
 	fi
 	log_task "下载完成，正在校验 SHA256..."
 
-	if curl -fsSL --connect-timeout 15 --max-time 30 -o "$tmp_dir/SHA256SUMS" "$dl_sum_url" 2>/dev/null; then
+	if curl_dl -fsSL --connect-timeout 15 --max-time 30 -o "$tmp_dir/SHA256SUMS" "$dl_sum_url" 2>/dev/null; then
 		local expected actual
 		expected="$(grep " ${file_name}\$" "$tmp_dir/SHA256SUMS" | awk '{print $1}' | head -n1)"
 		if [ -n "$expected" ] && command -v sha256sum >/dev/null 2>&1; then
@@ -153,6 +204,22 @@ do_update_core() {
 		fi
 	else
 		log_task "WARN: 未能下载 SHA256SUMS，跳过哈希校验"
+	fi
+
+	local new_bin="$tmp_dir/$file_name"
+	if [ "$INCLUDE_TSNET" -eq 1 ]; then
+		log_task "正在解压归档（含 libconcord_tsnet.so）..."
+		tar -xzf "$tmp_dir/$file_name" -C "$tmp_dir" || {
+			log_task "ERROR: tar 解压失败"
+			rm -rf "$tmp_dir"
+			return 1
+		}
+		if [ ! -f "$tmp_dir/concord" ]; then
+			log_task "ERROR: 归档内未找到 concord 可执行文件"
+			rm -rf "$tmp_dir"
+			return 1
+		fi
+		new_bin="$tmp_dir/concord"
 	fi
 
 	local bin_dir
@@ -169,26 +236,15 @@ do_update_core() {
 		sleep 1
 	fi
 
-	if [ "$INCLUDE_TSNET" -eq 1 ]; then
-		log_task "正在解压归档（含 libconcord_tsnet.so）..."
-		tar -xzf "$tmp_dir/$file_name" -C "$tmp_dir" || {
-			log_task "ERROR: tar 解压失败"
-			rm -rf "$tmp_dir"
-			return 1
-		}
-		if [ ! -f "$tmp_dir/concord" ]; then
-			log_task "ERROR: 归档内未找到 concord 可执行文件"
-			rm -rf "$tmp_dir"
-			return 1
-		fi
-		mv -f "$tmp_dir/concord" "$BIN_PATH"
-		[ -f "$tmp_dir/libconcord_tsnet.so" ] && mv -f "$tmp_dir/libconcord_tsnet.so" "$bin_dir/libconcord_tsnet.so"
-	else
-		mv -f "$tmp_dir/$file_name" "$BIN_PATH"
+	mv -f "$new_bin" "$BIN_PATH"
+	if [ "$INCLUDE_TSNET" -eq 1 ] && [ -f "$tmp_dir/libconcord_tsnet.so" ]; then
+		mv -f "$tmp_dir/libconcord_tsnet.so" "$bin_dir/libconcord_tsnet.so"
 	fi
 
 	chmod 755 "$BIN_PATH"
 	rm -rf "$tmp_dir"
+	mkdir -p "$(dirname "$CORE_TAG_FILE")"
+	printf '%s\n' "$tag" > "$CORE_TAG_FILE"
 
 	local ver
 	if ver="$("$BIN_PATH" --version 2>&1)"; then
@@ -238,8 +294,14 @@ do_update_ui() {
 	rm -rf "$tmp_dir"
 	mkdir -p "$tmp_dir"
 
-	log_task "开始下载 Web 面板 ($repo): $dl_url"
-	if ! curl -fSL --connect-timeout 20 --max-time 180 -o "$tmp_dir/ui_pkg" "$dl_url" 2>>"$TASK_LOG"; then
+	local lp
+	lp="$(detect_local_proxy)"
+	if [ -n "$lp" ]; then
+		log_task "开始下载 Web 面板 ($repo，使用本机代理 $lp): $dl_url"
+	else
+		log_task "开始下载 Web 面板 ($repo): $dl_url"
+	fi
+	if ! curl_dl -fsSL --connect-timeout 20 --max-time 180 -o "$tmp_dir/ui_pkg" "$dl_url" 2>>"$TASK_LOG"; then
 		log_task "ERROR: 面板下载失败"
 		rm -rf "$tmp_dir"
 		return 1
